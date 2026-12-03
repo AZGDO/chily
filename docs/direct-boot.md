@@ -89,3 +89,23 @@ loader stage (BdsDxe bootstart â†’ handoff): min 0.609s mean 0.612s
 Independent re-validation measured best-case loader stage 0.484s; timing is
 host-load sensitive. ~2.0s of power-on time is edk2 firmware before any boot
 code. No Microsoft-chain baseline measurement exists yet.
+
+
+## Import resolution breakthrough (December 2026, commit ccb4719)
+
+gdbstub breakpoints proved the v=06 invalid-opcode at physical 0x80201a was
+the kernel's first BOOTVID.dll call through an unresolved IAT slot:
+ntoskrnl imports BOOTVID (IAT at image offset 0x134000), PSHED, kdcom and
+67 API-set contracts beyond hal.dll. IAT entries in the raw file hold bare
+hint/name RVAs (e.g. 0x135922), so unresolved slots send execution into low
+memory. bootvid/pshed/kdcom now load and all core-module imports cross-bind.
+
+After the fix, the v=06 is gone: the kernel passes the BOOTVID call and
+reaches a controlled kernel bugcheck instead — v=0e page fault probes at
+CR2=0x7fffffff0000 interleaved with int3 debugger breaks at 0xfffff8080043a4c0,
+the kernel's own exception cascade in the absence of a debugger/crashdump
+path. The remaining bugcheck trigger is the next investigation target;
+67 ext-ms-win-ntos-* API-set imports await the API set schema implementation.
+
+Gotcha worth remembering: `-p chily-boot` alone does not reliably relink the
+.efi — use `cargo build -p chily-boot --bin chily-boot --target x86_64-unknown-uefi --release`.
