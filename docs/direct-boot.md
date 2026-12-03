@@ -109,3 +109,31 @@ path. The remaining bugcheck trigger is the next investigation target;
 
 Gotcha worth remembering: `-p chily-boot` alone does not reliably relink the
 .efi — use `cargo build -p chily-boot --bin chily-boot --target x86_64-unknown-uefi --release`.
+
+## Bugcheck-cascade analysis notes for continuation (December 2026)
+
+gdbstub breakpoint at the first int3 (0xfffff8080043a4c0) captures:
+- rcx=4 at the int3; return chain 0xfffff80800557172 <- 0x557230 <- 0x556d30
+  (all in the same kernel .text region around image offsets 0x556-0x557xxx)
+- STATUS_UNSUCCESSFUL (0xffffffffc0000001) present on the stack at rsp+0x20
+- a near-PCR value 0xfffff80000000004 at rsp+0x38
+
+Static disassembly (vm/ntoskrnl-analysis.exe is the extracted reference kernel;
+do NOT commit it) around 0x556c00 shows the kernel passing small constants
+(4, 0x63, 0x20000) in ecx to a common subroutine before reaching the int3 â€”
+consistent with an initialization failure path. The kernel INIT code at the
+end of the image is where boot-time failures funnel into KeBugCheck early
+processing.
+
+Next concrete steps:
+1. Disassemble the exact callers at 0x557172/0x557230/0x556d30 (objdump or
+   capstone on vm/ntoskrnl-analysis.exe) to name the failing operation.
+2. The ext-ms-win-ntos-* unresolved imports (67) are prime suspects if the
+   failing init calls one of them: implement the API set schema parser
+   (apisetschema.dll in System32 - schema v6 for Win11) and bind contracts to
+   host modules per quibble's apiset.cpp.
+3. Boot-driver list population (SYSTEM hive ControlSet Services start=0) is
+   required regardless - the kernel cannot reach the boot device without it.
+4. Working harness: qemu gdbstub (-s -S) + the Python gdb client pattern used
+   in session 47d5eefcfacb475cb0a2e28aac814174; breakpoint at candidate fault
+   RIPs, read registers+stack. bench/time_boot.py still validates handoff.
