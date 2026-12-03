@@ -139,7 +139,12 @@ pub unsafe fn enter_kernel(stack: u64, loader_block: u64, entry: u64) -> ! {
             "cli",
             "out 0x21, al",
             "out 0xa1, al",
+            // KiSystemStartup is entered like a function: the x64 ABI expects
+            // rsp % 16 == 8 at entry, as a call instruction would leave it.
+            // A bare jmp with the page-aligned stack top violates that and the
+            // kernel faults on its first movaps spill.
             "mov rsp, {0}",
+            "sub rsp, 8",
             "mov rcx, {1}",
             "jmp {2}",
             in(reg) stack,
