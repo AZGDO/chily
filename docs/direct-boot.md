@@ -54,3 +54,38 @@ disk signature list and EFI runtime virtual address mapping.
 `bench/time_boot.py` measures host wall-clock from firmware power-on to the
 final `KiSystemStartup` handoff marker on the serial log. Run it after
 copying a release build of `chily-boot.efi` onto the reference ESP.
+
+## Kernel debugging state (December 2026)
+
+### Fixed: x64 ABI stack alignment at kernel entry
+The kernel faulted on `movaps xmm0, [rsp+0x20]` because the handoff jumped
+with a page-aligned stack. The x64 ABI requires `rsp % 16 == 8` at function
+entry. Fixed in a3a9999 with `sub rsp, 8` before the jump. Validated: the
+kernel now runs deep into phase-0 initialization, installs its own IDT, and
+handles its own faults at CPL0 with Windows selectors.
+
+### Open: kernel indirect jump into low-memory data
+After hundreds of thousands of correct instructions, the kernel performs an
+indirect jump to physical 0x80201a in low memory. QEMU monitor inspection
+shows that memory contains page-table-entry-like data (0xe3 flag bytes), not
+code — byte 0x60 at the fault IP is invalid in long mode, producing v=06.
+Registers at the fault: most GPRs zeroed or 0xffffffff, R10 pointing into the
+kernel image's INIT region (0xfffff80800b09010). The kernel's own exception
+handling then enters a nested int3/page-fault cascade (CR2=0x7fffffff0000)
+with ever-shrinking stack — consistent with corrupted handoff state rather
+than a simple missing-memory problem.
+
+Prime suspects:
+1. KLDR_DATA_TABLE_ENTRY physical load address fields are inferred, not ABI-
+   validated; the kernel may compute physical aliases of its own image from
+   them.
+2. Loader extension fields not yet populated: ACPI/HW configuration tree,
+   boot driver list, API set schema, disk signatures, drvdb/errata.
+3. The kernel may expect its image at a specific low physical placement.
+
+### Validated benchmark (fixed build, 3 runs)
+power-on → kernel-handoff: min 2.611s mean 2.647s
+loader stage (BdsDxe bootstart → handoff): min 0.609s mean 0.612s
+Independent re-validation measured best-case loader stage 0.484s; timing is
+host-load sensitive. ~2.0s of power-on time is edk2 firmware before any boot
+code. No Microsoft-chain baseline measurement exists yet.
