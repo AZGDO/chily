@@ -137,15 +137,17 @@ impl MemoryMap {
                 // Only known-reclaimable RAM becomes allocatable free memory.
                 // MMIO apertures (11/12) and runtime code/data (5/6) are device
                 // or firmware-owned and must never be handed to Windows as RAM.
+                // `wt == u32::MAX` means omit the range entirely; the loop
+                // cursor is advanced below regardless of the outcome.
                 let wt = match typ {
                     1 | 2 | 3 | 4 | 7 => LOADER_FREE,
                     9 | 10 | 13 => LOADER_SPECIAL_MEMORY,
                     8 => LOADER_BAD,
-                    _ => continue, // reserved/MMIO/runtime: omit entirely
+                    _ => u32::MAX, // reserved/MMIO/runtime: omit entirely
                 };
                 if wt == LOADER_FREE {
                     let _ = self.add_free(pa, pages);
-                } else {
+                } else if wt != u32::MAX {
                     let va = self.next_va;
                     self.next_va += pages * PAGE;
                     let _ = self.add_nonfree(va, pa, pages, wt);
