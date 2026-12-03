@@ -143,7 +143,13 @@ impl MemoryMap {
                     1 | 2 | 3 | 4 | 7 => LOADER_FREE,
                     9 | 10 | 13 => LOADER_SPECIAL_MEMORY,
                     8 => LOADER_BAD,
-                    _ => u32::MAX, // reserved/MMIO/runtime: omit entirely
+                    // EFI runtime services code/data must be visible to the
+                    // kernel as firmware-permanent: it uses these descriptors
+                    // to perform SetVirtualAddressMap and call runtime
+                    // services. Omitting them leaves the kernel executing
+                    // garbage when it calls into firmware.
+                    5 | 6 => 6, // LoaderFirmwarePermanent
+                    _ => u32::MAX, // reserved/MMIO: omit entirely
                 };
                 if wt == LOADER_FREE {
                     let _ = self.add_free(pa, pages);
