@@ -310,7 +310,7 @@ unsafe fn init_loader_store(
         let n = write_ascii(a, "\\");
         w64(lp_pa + 0xd0, v);
         a += n; v += n;
-        let n = write_ascii(a, "");
+        let n = write_ascii(a, "DEBUG DEBUGPORT=COM1 BAUDRATE=115200");
         w64(lp_pa + 0xd8, v);
         let _ = (a, v);
 
