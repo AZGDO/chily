@@ -277,12 +277,12 @@ impl<'a> PeImage<'a> {
             image[dest..dest + len].copy_from_slice(&self.data[raw..raw + len]);
         }
         let delta = load_base.wrapping_sub(self.image_base);
-        if delta != 0 {
-            if !self.has_relocations() {
-                return Err(ChilyError::Unsupported);
-            }
+        if delta != 0 && self.has_relocations() {
             self.apply_relocations(image, delta)?;
         }
+        // Some x64 native images (notably hal.dll) ship without a relocation
+        // table because their code/data references are position-independent.
+        // They are still intentionally loaded at the Windows high-memory VA.
         Ok(())
     }
 
@@ -333,6 +333,75 @@ impl<'a> PeImage<'a> {
             offset += block_size;
         }
         Ok(())
+    }
+
+
+    /// Find an exported function by ASCII name in a mapped image.
+    ///
+    /// `mapped` is the image after [`PeImage::map`]; unlike file parsing, RVAs
+    /// are direct offsets into this buffer. The returned RVA may be a forwarder
+    /// RVA if it lies inside the export directory.
+    pub fn export_by_name(&self, mapped: &[u8], wanted: &str) -> Result<Option<u32>, ChilyError> {
+        let dir = self.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+        if !dir.is_present() { return Ok(None); }
+        let base = dir.virtual_address as usize;
+        if base + 40 > mapped.len() { return Err(ChilyError::Truncated); }
+        let number_of_names = read_u32(mapped, base + 24)? as usize;
+        let functions = read_u32(mapped, base + 28)? as usize;
+        let names = read_u32(mapped, base + 32)? as usize;
+        let ordinals = read_u32(mapped, base + 36)? as usize;
+        for i in 0..number_of_names {
+            let nrva = read_u32(mapped, names + i * 4)? as usize;
+            if nrva >= mapped.len() { return Err(ChilyError::BadOffset); }
+            let end = mapped[nrva..].iter().position(|&b| b == 0).ok_or(ChilyError::Truncated)?;
+            let name = &mapped[nrva..nrva + end];
+            if name == wanted.as_bytes() {
+                let ord = read_u16(mapped, ordinals + i * 2)? as usize;
+                let rva = read_u32(mapped, functions + ord * 4)?;
+                return Ok(Some(rva));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve all imports naming `dll_name` against `provider` loaded at
+    /// `provider_base`, patching the IAT in this mapped image.
+    pub fn resolve_imports_from(
+        &self,
+        mapped: &mut [u8],
+        dll_name: &str,
+        provider: &PeImage<'_>,
+        provider_mapped: &[u8],
+        provider_base: u64,
+    ) -> Result<bool, ChilyError> {
+        let mut any = false;
+        for index in 0..64 {
+            let Some(desc) = self.import_descriptor(index)? else { break };
+            if !desc.dll_name().eq_ignore_ascii_case(dll_name) { continue; }
+            any = true;
+            let thunk_rva = if desc.original_first_thunk != 0 { desc.original_first_thunk } else { desc.first_thunk } as usize;
+            let iat_rva = desc.first_thunk as usize;
+            for n in 0..4096usize {
+                if thunk_rva + n * 8 + 8 > mapped.len() || iat_rva + n * 8 + 8 > mapped.len() {
+                    return Err(ChilyError::BadOffset);
+                }
+                let thunk = read_u64(mapped, thunk_rva + n * 8)?;
+                if thunk == 0 { break; }
+                let value = if thunk & (1u64 << 63) != 0 {
+                    return Err(ChilyError::Unsupported); // ordinal imports are not needed for the core boot set
+                } else {
+                    let hint_name = thunk as usize;
+                    if hint_name + 2 >= mapped.len() { return Err(ChilyError::BadOffset); }
+                    let end = mapped[hint_name + 2..].iter().position(|&b| b == 0).ok_or(ChilyError::Truncated)?;
+                    let name_bytes = &mapped[hint_name + 2..hint_name + 2 + end];
+                    let name = core::str::from_utf8(name_bytes).map_err(|_| ChilyError::BadString)?;
+                    let rva = provider.export_by_name(provider_mapped, name)?.ok_or(ChilyError::NotFound)?;
+                    provider_base.wrapping_add(rva as u64)
+                };
+                mapped[iat_rva + n * 8..iat_rva + n * 8 + 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        Ok(any)
     }
 
     /// Entry point as an RVA.

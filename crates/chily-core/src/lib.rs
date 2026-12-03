@@ -26,6 +26,7 @@ pub mod bcd;
 pub mod device;
 pub mod list;
 pub mod load_order;
+pub mod ntfs;
 pub mod pe;
 pub mod regf;
 pub mod util;

@@ -52,6 +52,7 @@ pub mod element {
 
     // Library
     pub const LIBRARY_APPLICATION_PATH: u32 = 0x1200_0002;
+    pub const LIBRARY_INHERITED_OBJECTS: u32 = 0x1400_0006;
     pub const LIBRARY_APPLICATION_DEVICE: u32 = 0x1100_0001;
     pub const LIBRARY_DESCRIPTION: u32 = 0x1200_0004;
 }

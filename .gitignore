@@ -21,3 +21,10 @@ vm/dp-*.log
 # OS junk
 Thumbs.db
 .DS_Store
+vm/*.log
+vm/*.png
+vm/*.ppm
+vm/*.zip
+vm/qemu-*.log
+vm/windows-ref.vhd
+*.err

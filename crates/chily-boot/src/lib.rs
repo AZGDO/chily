@@ -16,8 +16,16 @@
 #![no_std]
 #![allow(clippy::missing_safety_doc)]
 
+pub mod bcdopts;
 pub mod bootmgr;
 pub mod chainload;
+pub mod disk;
 pub mod efi;
 pub mod fs;
 pub mod serial;
+
+pub mod memory;
+
+pub mod direct;
+
+pub mod x64;

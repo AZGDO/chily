@@ -15,6 +15,7 @@
 
 use core::panic::PanicInfo;
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     chily_boot::serial::print_str("\r\nCHILY PANIC: ");
@@ -26,8 +27,12 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 use chily_core::bcd::BcdStore;
+use chily_core::ntfs::{Ntfs, NtfsScratch};
 use chily_core::pe::{PeImage, IMAGE_SUBSYSTEM_EFI_APPLICATION};
 
+use chily_boot::bcdopts;
+use chily_boot::disk;
+use chily_boot::direct;
 use chily_boot::bootmgr;
 use chily_boot::chainload;
 use chily_boot::efi::{
@@ -59,7 +64,62 @@ pub unsafe extern "efiapi" fn efi_main(image_handle: EfiHandle, system_table: *m
     }
 }
 
+unsafe fn probe_ntfs_volumes(bs: BootServicesRef) {
+    static mut BOUNCE: [u8; 64 * 1024] = [0; 64 * 1024];
+    static mut SCRATCH: NtfsScratch = NtfsScratch::new();
+    let handles = unsafe { disk::block_devices(bs) }.unwrap_or(&mut []);
+    serial::print_fmt(format_args!("CHILY: {} block device handles\r\n", handles.len()));
+    for (i, h) in handles.iter().enumerate() {
+        let Ok(proto) = (unsafe { bs.handle_protocol(*h, &efi::EFI_BLOCK_IO_PROTOCOL_GUID) }) else { continue };
+        let bounce = unsafe { &mut *core::ptr::addr_of_mut!(BOUNCE) };
+        let Ok(mut reader) = (unsafe { disk::EfiBlockReader::new(proto as *mut efi::BlockIoProtocol, bounce) }) else { continue };
+        let mut first = [0u8; 16];
+        let read_ok = chily_core::ntfs::BlockRead::read_at(&mut reader, 0, &mut first).is_ok();
+        serial::print_fmt(format_args!(
+            "CHILY: blk{} ok{} first {:02x}{:02x}{:02x} {:02x}{:02x}{:02x} {:02x}{:02x}\r\n",
+            i, read_ok as u32, first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7]
+        ));
+        match Ntfs::init(&mut reader) {
+            Ok(ntfs) => {
+                serial::print_fmt(format_args!(
+                    "CHILY: NTFS handle {}: cluster {}, record {}\r\n",
+                    i, ntfs.cluster_size, ntfs.file_record_size
+                ));
+                let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
+                match ntfs.lookup_path(&mut reader, r"Windows\System32\ntoskrnl.exe", scratch) {
+                    Ok(ino) => {
+                        if let Ok(size) = ntfs.file_size(&mut reader, ino, scratch) {
+                            serial::print_fmt(format_args!("CHILY: ntoskrnl inode {} size {}\r\n", ino, size));
+                        }
+                    }
+                    Err(e) => {
+                        serial::print_str("CHILY: ntoskrnl lookup failed: ");
+                        serial::fmt_err(&e);
+                        serial::print_str("\r\n");
+                    }
+                }
+            }
+            Err(e) => {
+                serial::print_str("CHILY: NTFS init failed: ");
+                serial::fmt_err(&e);
+                serial::print_str("\r\n");
+            }
+        }
+    }
+}
+
 unsafe fn boot(image_handle: EfiHandle, st: &mut SystemTable, bs: BootServicesRef) -> Result<EfiStatus, EfiStatus> {
+    unsafe { probe_ntfs_volumes(bs) };
+
+    // Native direct kernel boot is the primary path. If preparation fails,
+    // fall back to the older BCD/chainload harness so diagnostics remain usable.
+    match unsafe { direct::direct_boot(image_handle, st, bs) } {
+        Ok(status) => return Ok(status),
+        Err(status) => {
+            serial::print_fmt(format_args!("CHILY: direct boot preparation failed {:#x}; falling back\r\n", status));
+        }
+    }
+
     // Locate the device handle of this image and its file system.
     let loaded_image = unsafe {
         bs.handle_protocol(image_handle, &EFI_LOADED_IMAGE_PROTOCOL_GUID)
@@ -151,24 +211,78 @@ unsafe fn boot(image_handle: EfiHandle, st: &mut SystemTable, bs: BootServicesRe
         // Windows boot application (subsystem 16): use the boot-application ABI.
         let loaded = unsafe { chainload::map_image(bs, core::slice::from_raw_parts(image_ptr, image_len)) }
             .map_err(|s| s)?;
-        // Static storage: the parameter block must outlive this call while
-        // the boot application runs.
-        static mut PARAM_BUF: [u8; 4096] = [0; 4096];
+        // Static storage: the parameter block and serialized BCD list must
+        // outlive this call while the boot application runs.
+        static mut PARAM_BUF: [u8; 64 * 1024] = [0; 64 * 1024];
+        static mut OPTION_BUF: [u8; 32 * 1024] = [0; 32 * 1024];
+        static mut MEMORY_MAP_BUF: [u8; 64 * 1024] = [0; 64 * 1024];
         let param_buf = unsafe { &mut *core::ptr::addr_of_mut!(PARAM_BUF) };
-        let boot_device = target.os_device_raw();
-        let boot_device = {
-            // Copy out so `target` is not borrowed while `param_buf` is used.
-            let mut owned = [0u8; 1024];
-            owned[..boot_device.len()].copy_from_slice(boot_device);
-            (owned, boot_device.len())
+        let option_buf = unsafe { &mut *core::ptr::addr_of_mut!(OPTION_BUF) };
+        let memory_map_buf = unsafe { &mut *core::ptr::addr_of_mut!(MEMORY_MAP_BUF) };
+        let options_len = bcdopts::write_boot_option_list(
+            &bcd_buf[..bcd_len],
+            target.object,
+            option_buf,
+        ).map_err(|e| {
+            serial::print_str("CHILY: BCD option serialization failed: ");
+            serial::fmt_err(&e);
+            serial::print_str("
+");
+            efi::EFI_LOAD_ERROR
+        })?;
+        let memory_map = unsafe { bs.memory_map(memory_map_buf) }.map_err(|status| {
+            serial::print_fmt(format_args!("CHILY: memory map failed {:#x}
+", status));
+            status
+        })?;
+        serial::print_fmt(format_args!(
+            "CHILY: ABI inputs: options {} bytes, memory map {} bytes
+",
+            options_len, memory_map.data.len()
+        ));
+        let mut mmpos = 0usize;
+        let mut mmindex = 0usize;
+        while mmpos + memory_map.descriptor_size <= memory_map.data.len() && mmindex < 128 {
+            let d = &memory_map.data[mmpos..mmpos + memory_map.descriptor_size];
+            let ty = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+            let start = u64::from_le_bytes([d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]]);
+            let pages = u64::from_le_bytes([d[24], d[25], d[26], d[27], d[28], d[29], d[30], d[31]]);
+            let attr = u64::from_le_bytes([d[32], d[33], d[34], d[35], d[36], d[37], d[38], d[39]]);
+            serial::print_fmt(format_args!("CHILYMM {} t{} {:#x}+{} a{:#x}\r\n", mmindex, ty, start, pages, attr));
+            mmpos += memory_map.descriptor_size;
+            mmindex += 1;
+        }
+
+        // The boot device is the application device's embedded
+        // BL_DEVICE_DESCRIPTOR, not the outer BCD_DEVICE_OPTION GUID+descriptor.
+        let app_device_raw = if target.application_device_len != 0 {
+            &target.application_device_bytes[..target.application_device_len as usize]
+        } else {
+            target.os_device_raw()
         };
+        let mut boot_device = [0u8; 1024];
+        let boot_device_len = bcdopts::device_descriptor_from_bcd_body(app_device_raw, &mut boot_device)
+            .map_err(|e| {
+                serial::print_str("CHILY: boot device extraction failed: ");
+                serial::fmt_err(&e);
+                serial::print_str("
+");
+                efi::EFI_LOAD_ERROR
+            })?;
+        let object_guid = bcdopts::guid_windows_bytes(target.object);
         let param_len = chainload::build_parameter_block(
             param_buf,
             loaded.base as u64,
             loaded.size as u32,
             image_handle,
             st,
-            &boot_device.0[..boot_device.1],
+            object_guid,
+            &option_buf[..options_len],
+            &boot_device[..boot_device_len],
+            memory_map.data,
+            memory_map.descriptor_size,
+            unsafe { (*loaded_image).image_base } as u64,
+            unsafe { (*loaded_image).image_size },
         )
         .ok_or(efi::EFI_LOAD_ERROR)?;
         serial::print_fmt(format_args!(

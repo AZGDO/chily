@@ -20,8 +20,13 @@ pub struct BootTarget {
     pub kernel_path_len: u16,
     pub hal_path: [u8; 128],
     pub hal_path_len: u16,
+    /// Default boot object GUID, in textual byte order.
+    pub object: Guid,
     /// OS partition descriptor from BCD.
     pub os_device: DeviceDescriptor,
+    /// Raw application-device BCD device body.
+    pub application_device_bytes: [u8; 1024],
+    pub application_device_len: u16,
     /// Raw descriptor bytes, preserved for the boot-application ABI.
     pub os_device_bytes: [u8; 1024],
     pub os_device_len: u16,
@@ -79,7 +84,10 @@ pub fn resolve(bcd_data: &[u8]) -> Result<BootTarget, chily_core::ChilyError> {
         kernel_path_len: 0,
         hal_path: [0; 128],
         hal_path_len: 0,
+        object: Guid([0; 16]),
         os_device: DeviceDescriptor::empty(),
+        application_device_bytes: [0; 1024],
+        application_device_len: 0,
         os_device_bytes: [0; 1024],
         os_device_len: 0,
         timeout_ms: 0,
@@ -98,6 +106,8 @@ pub fn resolve(bcd_data: &[u8]) -> Result<BootTarget, chily_core::ChilyError> {
     let default_object = store
         .guid_element(bootmgr, bcd::element::BOOTMGR_DEFAULT_OBJECT)?
         .unwrap_or(bootmgr);
+
+    target.object = default_object;
 
     let mut app_path_buf = [0u8; 256];
     let app_len = store.string_element(
@@ -145,7 +155,9 @@ pub fn resolve(bcd_data: &[u8]) -> Result<BootTarget, chily_core::ChilyError> {
         target.hal_path_len = copy_str(&mut target.hal_path, DEFAULT_HAL);
     }
 
-    // OS device descriptor.
+    // OS device descriptor and application-device descriptor. Both are
+    // canonical BCD_DEVICE_OPTION bodies; chainload extracts the embedded
+    // BL_DEVICE_DESCRIPTOR for the handoff block.
     let mut dev_buf = [0u8; 1024];
     if let Some(data) = store.element_raw(default_object, bcd::element::OSLOADER_OS_DEVICE, &mut dev_buf)? {
         if let Ok(desc) = DeviceDescriptor::parse(data) {
@@ -154,6 +166,12 @@ pub fn resolve(bcd_data: &[u8]) -> Result<BootTarget, chily_core::ChilyError> {
         let n = core::cmp::min(data.len(), target.os_device_bytes.len());
         target.os_device_bytes[..n].copy_from_slice(&data[..n]);
         target.os_device_len = n as u16;
+    }
+    let mut app_dev_buf = [0u8; 1024];
+    if let Some(data) = store.element_raw(default_object, bcd::element::LIBRARY_APPLICATION_DEVICE, &mut app_dev_buf)? {
+        let n = core::cmp::min(data.len(), target.application_device_bytes.len());
+        target.application_device_bytes[..n].copy_from_slice(&data[..n]);
+        target.application_device_len = n as u16;
     }
 
     Ok(target)

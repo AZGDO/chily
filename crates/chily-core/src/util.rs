@@ -9,6 +9,8 @@ use core::fmt;
 pub enum ChilyError {
     /// Input buffer ended before the requested field.
     Truncated,
+    /// Structurally inconsistent data.
+    InvalidData,
     /// A magic number or signature did not match.
     BadMagic,
     /// A structure contains an out-of-range offset, index or size.
@@ -33,6 +35,7 @@ impl fmt::Display for ChilyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             ChilyError::Truncated => "input truncated",
+            ChilyError::InvalidData => "invalid data",
             ChilyError::BadMagic => "bad magic",
             ChilyError::BadOffset => "bad offset",
             ChilyError::BadChecksum => "bad checksum",

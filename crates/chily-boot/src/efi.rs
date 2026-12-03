@@ -137,9 +137,15 @@ pub struct BootServices {
     pub hdr: TableHeader,
     pub raise_tpl: usize,
     pub restore_tpl: usize,
-    pub allocate_pages: usize,
-    pub free_pages: usize,
-    pub get_memory_map: usize,
+    pub allocate_pages: unsafe extern "efiapi" fn(alloc_type: u32, memory_type: u32, pages: usize, memory: *mut u64) -> EfiStatus,
+    pub free_pages: unsafe extern "efiapi" fn(memory: u64, pages: usize) -> EfiStatus,
+    pub get_memory_map: unsafe extern "efiapi" fn(
+        memory_map_size: *mut usize,
+        memory_map: *mut c_void,
+        map_key: *mut usize,
+        descriptor_size: *mut usize,
+        descriptor_version: *mut u32,
+    ) -> EfiStatus,
     pub allocate_pool: unsafe extern "efiapi" fn(pool_type: u32, size: usize, memory: *mut *mut c_void) -> EfiStatus,
     pub free_pool: unsafe extern "efiapi" fn(memory: *mut c_void) -> EfiStatus,
     pub create_event: usize,
@@ -340,6 +346,14 @@ impl BootServicesRef {
         Ok(unsafe { core::slice::from_raw_parts_mut(buffer, no_handles) })
     }
 
+
+    /// Allocate page-aligned physical memory. `alloc_type` 0 is AllocateAnyPages.
+    pub unsafe fn allocate_pages(&self, memory_type: u32, pages: usize) -> Result<u64, EfiStatus> {
+        let mut addr = 0u64;
+        let status = unsafe { ((*self.0).allocate_pages)(0, memory_type, pages, &mut addr) };
+        if status == EFI_SUCCESS { Ok(addr) } else { Err(status) }
+    }
+
     pub unsafe fn allocate_pool(
         &self,
         size: usize,
@@ -366,6 +380,46 @@ impl BootServicesRef {
         unsafe {
             let _ = ((*self.0).set_watchdog_timer)(seconds, 0, 0, core::ptr::null_mut());
         }
+    }
+}
+
+
+/// UEFI memory-map snapshot.
+pub struct MemoryMap<'a> {
+    pub data: &'a [u8],
+    pub descriptor_size: usize,
+    pub descriptor_version: u32,
+    pub map_key: usize,
+}
+
+impl BootServicesRef {
+    /// Read the firmware memory map into `buf`.
+    pub unsafe fn memory_map<'a>(&self, buf: &'a mut [u8]) -> Result<MemoryMap<'a>, EfiStatus> {
+        let mut size = buf.len();
+        let mut key = 0usize;
+        let mut desc_size = 0usize;
+        let mut desc_version = 0u32;
+        let status = unsafe {
+            ((*self.0).get_memory_map)(
+                &mut size,
+                buf.as_mut_ptr() as *mut c_void,
+                &mut key,
+                &mut desc_size,
+                &mut desc_version,
+            )
+        };
+        if status != EFI_SUCCESS {
+            return Err(status);
+        }
+        if desc_size < 40 || size > buf.len() {
+            return Err(EFI_LOAD_ERROR);
+        }
+        Ok(MemoryMap {
+            data: &buf[..size],
+            descriptor_size: desc_size,
+            descriptor_version: desc_version,
+            map_key: key,
+        })
     }
 }
 

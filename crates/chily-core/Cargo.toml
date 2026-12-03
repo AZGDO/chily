@@ -12,5 +12,3 @@ description = "no_std Windows boot-chain logic: registry hive (regf), BCD, PE32+
 std = []
 default = ["std"]
 
-[dev-dependencies]
-capstone = "0.14.0"
