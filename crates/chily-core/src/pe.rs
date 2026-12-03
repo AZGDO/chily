@@ -404,6 +404,44 @@ impl<'a> PeImage<'a> {
         Ok(any)
     }
 
+    /// Resolve every import descriptor against a set of provider images,
+    /// binding each thunk to the first provider that exports the name.
+    /// Returns the number of imports left unresolved.
+    pub fn resolve_all(
+        &self,
+        mapped: &mut [u8],
+        providers: &[(PeImage<'_>, &[u8], u64)],
+    ) -> usize {
+        let mut unresolved = 0usize;
+        for index in 0..64 {
+            let Ok(Some(desc)) = self.import_descriptor(index) else { break };
+            let Some(desc) = Some(desc) else { break };
+            let thunk_rva = if desc.original_first_thunk != 0 { desc.original_first_thunk } else { desc.first_thunk } as usize;
+            let iat_rva = desc.first_thunk as usize;
+            for n in 0..4096usize {
+                if thunk_rva + n * 8 + 8 > mapped.len() || iat_rva + n * 8 + 8 > mapped.len() { break }
+                let Ok(thunk) = read_u64(mapped, thunk_rva + n * 8) else { break };
+                if thunk == 0 { break }
+                if thunk & (1u64 << 63) != 0 { unresolved += 1; continue }
+                let hint_name = thunk as usize;
+                if hint_name + 2 >= mapped.len() { break }
+                let Some(end) = mapped[hint_name + 2..].iter().position(|&b| b == 0) else { break };
+                let Ok(name) = core::str::from_utf8(&mapped[hint_name + 2..hint_name + 2 + end]) else { unresolved += 1; continue };
+                let mut bound = false;
+                for (pe, pmap, base) in providers {
+                    if let Ok(Some(rva)) = pe.export_by_name(pmap, name) {
+                        let value = base.wrapping_add(rva as u64);
+                        mapped[iat_rva + n * 8..iat_rva + n * 8 + 8].copy_from_slice(&value.to_le_bytes());
+                        bound = true;
+                        break;
+                    }
+                }
+                if !bound { unresolved += 1 }
+            }
+        }
+        unresolved
+    }
+
     /// Entry point as an RVA.
     pub fn entry_rva(&self) -> u32 {
         self.entry_point

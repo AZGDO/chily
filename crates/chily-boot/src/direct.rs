@@ -418,8 +418,54 @@ let kernel = unsafe { load_pe_at(bs, &mut map, kfile_pa, kfile_size, memory::KER
     let hal = unsafe { load_pe_at(bs, &mut map, hfile_pa, hfile_size, hal_va, memory::LOADER_HAL_CODE) }?;
     print_hex64("CHILY: hal entry ", hal.entry);
 
+    // Core boot modules the kernel and HAL import from. bootvid/pshed/kdcom
+    // are required: the kernel calls BOOTVID functions through its IAT very
+    // early in initialization, and unresolved IAT slots still hold their
+    // original hint/name RVAs, which sends execution into low memory.
+    let mut extra: [Option<BootImage>; 3] = [None, None, None];
+    let mut next_va = memory::KERNEL_IMAGE_VA + kernel.image_pages * PAGE + hal.image_pages * PAGE;
+    for (i, name) in [r"Windows\System32\bootvid.dll", r"Windows\System32\pshed.dll", r"Windows\System32\kdcom.dll"].iter().enumerate() {
+        if let Ok((fpa, _fva, fsize)) = unsafe { read_ntfs_file(bs, &mut map, &ntfs, &mut reader, name, memory::LOADER_SYSTEM_BLOCK) } {
+            if let Ok(img) = unsafe { load_pe_at(bs, &mut map, fpa, fsize, next_va, memory::LOADER_SYSTEM_CODE) } {
+                next_va += img.image_pages * PAGE;
+                extra[i] = Some(img);
+            }
+        }
+    }
+
     unsafe { resolve_pair(&kernel, "hal.dll", &hal)? };
     unsafe { resolve_pair(&hal, "ntoskrnl.exe", &kernel)? };
+
+    // Resolve every remaining import across the whole core module set,
+    // including API-set contract names (ext-ms-win-ntos-*) satisfied from
+    // kernel/HAL exports where possible.
+    {
+        let mut plist: [(PeImage, &[u8], u64); 5] = unsafe { core::mem::zeroed() };
+        let mut pn = 0usize;
+        let mut all: [Option<&BootImage>; 5] = [Some(&hal), Some(&kernel), None, None, None];
+        let mut ei = 2;
+        for e in extra.iter() {
+            if let Some(e) = e { if ei < 5 { all[ei] = Some(e); ei += 1; } }
+        }
+        for im in all.iter().flatten() {
+            let (f, m) = image_parts(im);
+            if pn < 5 {
+                if let Ok(peimg) = PeImage::parse(f) {
+                    plist[pn] = (peimg, m, im.va);
+                    pn += 1;
+                }
+            }
+        }
+        let plist = &plist[..pn];
+        let mut total_unresolved = 0usize;
+        for im in all.iter().flatten() {
+            let (f, m) = image_parts(im);
+            if let Ok(peimg) = PeImage::parse(f) {
+                total_unresolved += peimg.resolve_all(m, plist);
+            }
+        }
+        serial::print_fmt(format_args!("CHILY: core imports bound, {} unresolved\r\n", total_unresolved));
+    }
     serial::print_str("CHILY: kernel/HAL imports resolved\r\n");
 
     let (reg_pa, reg_va, reg_size) = unsafe { read_ntfs_file(bs, &mut map, &ntfs, &mut reader, r"Windows\System32\config\SYSTEM", memory::LOADER_REGISTRY_DATA) }?;
