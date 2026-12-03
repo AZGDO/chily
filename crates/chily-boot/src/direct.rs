@@ -176,29 +176,31 @@ unsafe fn generate_image_entries(
     head_pa: u64,
     head_va: u64,
 ) -> Result<(), EfiStatus> {
+    // Both fixed-size records come first; the variable-length name strings
+    // follow them. Interleaving strings between records put the HAL record at
+    // a variable offset, and the explicit circular wiring below then overwrote
+    // the kernel name bytes with list links.
     let (pa, va) = unsafe { allocate_next(bs, map, 1, memory::LOADER_SYSTEM_BLOCK) }?;
-    let mut p_pa = pa;
-    let mut p_va = va;
-    let mut first_va = 0u64;
-    let mut prev_va = head_va;
+    let first_pa = pa;
+    let second_pa = pa + 0xe8;
+    let first_va2 = va;
+    let second_va = va + 0xe8;
+    let mut p_pa = pa + 2 * 0xe8;
+    let mut p_va = va + 2 * 0xe8;
 
-    for (img, name, full, is_hal) in [(kernel, "ntoskrnl.exe", r"\Windows\system32
-toskrnl.exe", false), (hal, "hal.dll", r"\Windows\system32\hal.dll", true)] {
-        let dte_pa = p_pa;
-        let dte_va = p_va;
-        if first_va == 0 { first_va = dte_va; }
-        p_pa += 0xe8;
-        p_va += 0xe8;
-
+    for (img, name, full, is_hal, dte_pa) in [
+        (kernel, "ntoskrnl.exe", r"\Windows\system32\ntoskrnl.exe", false, first_pa),
+        (hal, "hal.dll", r"\Windows\system32\hal.dll", true, second_pa),
+    ] {
         unsafe {
-            w64(dte_pa + 0x10, 0);             // ExceptionTable
-            w32(dte_pa + 0x18, 0);             // ExceptionTableSize
-            w64(dte_pa + 0x30, img.va);        // DllBase
-            w64(dte_pa + 0x38, img.entry);     // EntryPoint
-            w32(dte_pa + 0x40, img.size);      // SizeOfImage
-            w32(dte_pa + 0x78, img.checksum);  // CheckSum
+            w64(dte_pa + 0x10, 0);
+            w32(dte_pa + 0x18, 0);
+            w64(dte_pa + 0x30, img.va);
+            w64(dte_pa + 0x38, img.entry);
+            w32(dte_pa + 0x40, img.size);
+            w32(dte_pa + 0x78, img.checksum);
             w32(dte_pa + 0x68, if is_hal { 0x04004000 } else { 0x4000 });
-            w16(dte_pa + 0x6c, 1);             // LoadCount
+            w16(dte_pa + 0x6c, 1);
         }
 
         let base_len = name.encode_utf16().count() as u16 * 2;
@@ -223,34 +225,17 @@ toskrnl.exe", false), (hal, "hal.dll", r"\Windows\system32\hal.dll", true)] {
             w16(dte_pa + 0x48, full_len);
             w16(dte_pa + 0x4a, full_len);
             w64(dte_pa + 0x50, full_va);
-
-            // Insert at tail of loader-block list.
-            w64(dte_pa, head_va);
-            w64(dte_pa + 8, prev_va);
-            let prev_link = if prev_va == head_va { head_pa + 8 } else { pa + 8 }; // corrected below
-            let _ = prev_link;
         }
-
-        prev_va = dte_va;
     }
 
-    // Because there are exactly two entries, wire the circular list explicitly.
-    let first_pa = pa;
-    let second_pa = pa + 0xe8;
-    let first_va2 = va;
-    let second_va = va + 0xe8;
     unsafe {
-        // head flink=first, blink=second
         w64(head_pa, first_va2);
         w64(head_pa + 8, second_va);
-        // first flink=second, blink=head
         w64(first_pa, second_va);
         w64(first_pa + 8, head_va);
-        // second flink=head, blink=first
         w64(second_pa, head_va);
         w64(second_pa + 8, first_va2);
     }
-    let _ = first_va;
     Ok(())
 }
 
@@ -380,13 +365,17 @@ pub unsafe fn direct_boot(image_handle: EfiHandle, _st: &mut SystemTable, bs: Bo
     // physical load address. The Windows handoff page tables must therefore
     // translate that high execution window to the same physical pages, or the
     // very first instruction fetch after switching CR3 faults.
+    // The execution alias is only a virtual mapping: the physical pages are
+    // already described once by the firmware-map conversion, so this range is
+    // mapped into the page tables after map_all without a second MDL entry.
+    let mut own_img_pa = 0u64;
+    let mut own_img_pages = 0u64;
     if let Ok(proto) = unsafe { bs.handle_protocol(image_handle, &efi::EFI_LOADED_IMAGE_PROTOCOL_GUID) } {
         let li = proto as *mut efi::LoadedImageProtocol;
-        let img_pa = unsafe { (*li).image_base } as u64;
+        own_img_pa = unsafe { (*li).image_base } as u64;
         let img_size = unsafe { (*li).image_size };
-        let img_pages = (img_size + PAGE - 1) / PAGE;
-        print_hex64("CHILY: own image phys ", img_pa);
-        let _ = map.add_nonfree(0x140000000, img_pa, img_pages, memory::LOADER_FIRMWARE_TEMPORARY);
+        own_img_pages = (img_size + PAGE - 1) / PAGE;
+        print_hex64("CHILY: own image phys ", own_img_pa);
     }
 
     // Find the first NTFS volume containing the real Windows kernel.
@@ -488,6 +477,15 @@ let kernel = unsafe { load_pe_at(bs, &mut map, kfile_pa, kfile_size, memory::KER
     // Map all high-memory objects in the new page tables before building the
     // final Windows memory descriptor list.
     unsafe { memory::map_all(bs, &mut map) }?;
+    if own_img_pages != 0 {
+        // The rust UEFI link layout leaves a several-hundred-MiB gap before
+        // .eh_frame, so the loaded image spans far more memory than its code
+        // and data use. Mapping the entire span one 4 KiB page at a time is
+        // pathologically slow for zero benefit: only the low megabytes with
+        // .text/.rdata/.data execute during the transition.
+        let alias_pages = own_img_pages.min(4096);
+        unsafe { memory::map_range(bs, &mut map, 0x140000000, own_img_pa, alias_pages) }?;
+    }
     let (_mdl_pa, mdl_va, _mdl_pages) = unsafe { memory::build_mdl(bs, &mut map, store_va + 0x20) }?;
     if map.len != 0 {
         let first = mdl_va;

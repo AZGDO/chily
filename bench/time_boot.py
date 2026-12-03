@@ -19,8 +19,7 @@ def run_once(timeout=30):
             break
         except OSError:
             time.sleep(0.1)
-    subprocess.run(["powershell.exe","-NoProfile","-Command","Get-Process qemu-system-x86_64 -ErrorAction SilentlyContinue | Stop-Process -Force"],capture_output=True)
-    time.sleep(0.5)
+
     args = [QEMU, "-machine", "q35", "-m", "4096",
             "-drive", "if=pflash,format=raw,readonly=on,file=C:/qemu-portable/share/edk2-x86_64-code.fd",
             "-drive", "file=" + os.path.join(REPO, "vm", "windows-ref.vhd").replace("/", "\\") + ",format=vpc,if=ide",

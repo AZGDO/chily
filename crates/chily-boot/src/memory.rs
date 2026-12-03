@@ -134,10 +134,14 @@ impl MemoryMap {
             // Reserved memory is deliberately not represented, matching Quibble:
             // holes often contain PCI BARs and must not be used or mapped.
             if typ != 0 && pages != 0 {
+                // Only known-reclaimable RAM becomes allocatable free memory.
+                // MMIO apertures (11/12) and runtime code/data (5/6) are device
+                // or firmware-owned and must never be handed to Windows as RAM.
                 let wt = match typ {
-                    9 | 10 | 12 => LOADER_SPECIAL_MEMORY, // ACPI reclaim/NVS/PAL
-                    8 => LOADER_BAD,                      // unusable
-                    _ => LOADER_FREE,
+                    1 | 2 | 3 | 4 | 7 => LOADER_FREE,
+                    9 | 10 | 13 => LOADER_SPECIAL_MEMORY,
+                    8 => LOADER_BAD,
+                    _ => continue, // reserved/MMIO/runtime: omit entirely
                 };
                 if wt == LOADER_FREE {
                     let _ = self.add_free(pa, pages);
@@ -210,6 +214,16 @@ pub unsafe fn map_4k(bs: BootServicesRef, map: &mut MemoryMap, va: u64, pa: u64)
 
     let pdp = pd as *mut u64;
     e = unsafe { pdp.add(i3).read() };
+    if e & 0x81 == 0x81 {
+        // Present 2 MiB large-page leaf, not a page-table pointer: descending
+        // would write into the leaf's physical target (physical zero for the
+        // first identity leaf). The identity map already covers exactly these
+        // pages, so an equivalent mapping is complete.
+        if e & 0x000f_ffff_ffff_f000 == pa & !0x1f_ffff {
+            return Ok(());
+        }
+        return Err(crate::efi::EFI_LOAD_ERROR);
+    }
     let pt = if e & 1 == 0 {
         let t = unsafe { alloc_table(bs, map) }?;
         unsafe { pdp.add(i3).write(pte_present_write(t)) };
@@ -277,11 +291,24 @@ pub unsafe fn map_all(bs: BootServicesRef, map: &mut MemoryMap) -> Result<(), cr
 /// Write the Windows x64 memory-descriptor list into freshly allocated pages.
 /// Returns (physical, virtual, pages).
 pub unsafe fn build_mdl(bs: BootServicesRef, map: &mut MemoryMap, list_head_va: u64) -> Result<(u64, u64, u64), crate::efi::EfiStatus> {
-    let count = map.len + 1;
+    // Budget generously for reservation growth: interior splits of free
+    // ranges add entries, and mapping this buffer itself may allocate page
+    // tables that reserve further entries. Everything is finalized before
+    // serialization so list length and links are consistent.
+    let count = map.len + 64;
     let bytes = count * 0x28;
     let pages = ((bytes + PAGE as usize - 1) / PAGE as usize) as u64;
     let pa = unsafe { map.allocate_mapped(bs, pages, LOADER_MEMORY_DATA) }?;
     let va = map.find_va(pa).ok_or(crate::efi::EFI_LOAD_ERROR)?;
+
+    // Map the buffer before serializing: page-table allocations and their
+    // reservations are complete before the list is written.
+    unsafe { map_range(bs, map, va, pa, pages) }?;
+
+    if map.len > count {
+        serial::print_str("CHILY: memory descriptor overflow\r\n");
+        return Err(crate::efi::EFI_LOAD_ERROR);
+    }
 
     for i in 0..map.len {
         let at = pa + i as u64 * 0x28;
@@ -296,7 +323,6 @@ pub unsafe fn build_mdl(bs: BootServicesRef, map: &mut MemoryMap, list_head_va: 
         }
     }
 
-    unsafe { map_range(bs, map, va, pa, pages) }?;
     Ok((pa, va, pages))
 }
 
