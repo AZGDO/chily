@@ -1,0 +1,4 @@
+# Tests build several fixed-capacity boot structures on the stack; give test
+# threads a comfortable stack.
+[env]
+RUST_MIN_STACK = "16777216"

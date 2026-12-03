@@ -1,0 +1,10 @@
+﻿[package]
+name = "re-tools"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+chily-core = { path = "../crates/chily-core" }
+capstone = "0.13"

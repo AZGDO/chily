@@ -1,0 +1,16 @@
+[package]
+name = "chily-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "no_std Windows boot-chain logic: registry hive (regf), BCD, PE32+, driver load order, BCD device descriptors"
+
+[dependencies]
+
+[features]
+# Provide std-only conveniences (file loading helpers, error Display via std).
+std = []
+default = ["std"]
+
+[dev-dependencies]
+capstone = "0.14.0"

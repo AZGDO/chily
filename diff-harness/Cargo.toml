@@ -1,0 +1,11 @@
+[package]
+name = "diff-harness"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+chily-core = { path = "../crates/chily-core" }
+nt-load-order = { path = "../../.research/nt-load-order/nt-load-order" }
+anyhow = "1"

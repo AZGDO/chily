@@ -1,0 +1,23 @@
+# Rust build output
+target/
+**/target/
+
+# Large captured hives (machine-specific; see testdata/README.md)
+testdata/*.hive
+testdata/*.hiv
+
+# VM artifacts
+vm/esp.vhd
+vm/esp/
+vm/serial.log
+vm/diskpart*.txt
+vm/diskpart*.log
+vm/dp-*.txt
+vm/dp-*.log
+
+# Diff harness staging
+.diff-root/
+
+# OS junk
+Thumbs.db
+.DS_Store

@@ -1,0 +1,13 @@
+[package]
+name = "chily-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Benchmark harness for Project Chily boot-chain logic"
+
+[dependencies]
+chily-core = { path = "../chily-core" }
+
+[[bin]]
+name = "chily-bench"
+path = "src/main.rs"

@@ -1,0 +1,17 @@
+[package]
+name = "chily-boot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Project Chily UEFI boot application"
+
+[dependencies]
+chily-core = { path = "../chily-core", default-features = false }
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "chily-boot"
+path = "src/main.rs"
+
