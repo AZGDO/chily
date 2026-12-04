@@ -473,6 +473,10 @@ unsafe fn append_extra_image_entries(
         ("vmbkmcl.sys", r"\SystemRoot\system32\drivers\vmbkmcl.sys"),
         ("winhv.sys", r"\SystemRoot\system32\drivers\winhv.sys"),
         ("ndis.sys", r"\SystemRoot\system32\drivers\ndis.sys"),
+        ("fwpkclnt.sys", r"\SystemRoot\system32\drivers\fwpkclnt.sys"),
+        ("ksecpkg.sys", r"\SystemRoot\system32\drivers\ksecpkg.sys"),
+        ("tcpip.sys", r"\SystemRoot\system32\drivers\tcpip.sys"),
+        ("wfplwfs.sys", r"\SystemRoot\system32\drivers\wfplwfs.sys"),
     ];
     for (i, item) in extras.iter().enumerate() {
         let Some(img) = item else { continue };
@@ -486,7 +490,7 @@ unsafe fn append_extra_image_entries(
             w64(dte_pa + 0x38, img.entry);
             w32(dte_pa + 0x40, img.size);
             w32(dte_pa + 0x78, img.checksum);
-            let is_service = matches!(i, 4 | 6 | 7 | 12 | 13 | 21..=62 | 67);
+            let is_service = matches!(i, 4 | 6 | 7 | 12 | 13 | 21..=62 | 67 | 69..=71);
             w32(dte_pa + 0x68, if is_service { 0x4000 } else { 0x04004000 });
             w16(dte_pa + 0x6c, 1);
         }
@@ -530,7 +534,7 @@ unsafe fn generate_boot_driver_entries(
     core_head_pa: u64,
     core_head_va: u64,
 ) -> Result<(), EfiStatus> {
-    let services: [(usize, &str, &str); 46] = [
+    let services: [(usize, &str, &str); 49] = [
         // ServiceGroupOrder approximation. ACPI and CNG are group Core and
         // are linked into CoreDriverListHead below.
         (35, "pcw.sys", "pcw"), (33, "Wdf01000.sys", "Wdf01000"),
@@ -555,6 +559,7 @@ unsafe fn generate_boot_driver_entries(
         (57, "WindowsTrustedRT.sys", "WindowsTrustedRT"), (58, "intelpep.sys", "intelpep"),
         (59, "WindowsTrustedRTProxy.sys", "WindowsTrustedRTProxy"), (60, "IntelPMT.sys", "IntelPMT"),
         (61, "bttflt.sys", "bttflt"), (62, "viostor.sys", "viostor"), (67, "ndis.sys", "NDIS"),
+        (69, "ksecpkg.sys", "KSecPkg"), (70, "tcpip.sys", "Tcpip"), (71, "wfplwfs.sys", "WFPLWFS"),
         (25, "ACPI.sys", "ACPI"), (4, "cng.sys", "CNG"),
     ];
     let (pa, va) = unsafe { allocate_next(bs, map, 6, memory::LOADER_SYSTEM_BLOCK) }?;
@@ -1152,6 +1157,10 @@ let kernel = unsafe { load_pe_at(bs, &mut map, kfile_pa, kfile_size, memory::KER
         r"Windows\System32\drivers\vmbkmcl.sys",
         r"Windows\System32\drivers\winhv.sys",
         r"Windows\System32\drivers\ndis.sys",
+        r"Windows\System32\drivers\fwpkclnt.sys",
+        r"Windows\System32\drivers\ksecpkg.sys",
+        r"Windows\System32\drivers\tcpip.sys",
+        r"Windows\System32\drivers\wfplwfs.sys",
     ].iter().enumerate() {
         if let Ok((fpa, _fva, fsize)) = unsafe { read_boot_file(image_handle, bs, &mut map, &ntfs, &mut reader, name, memory::LOADER_SYSTEM_BLOCK) } {
             if let Ok(img) = unsafe { load_pe_at(bs, &mut map, fpa, fsize, next_va, memory::LOADER_SYSTEM_CODE) } {
