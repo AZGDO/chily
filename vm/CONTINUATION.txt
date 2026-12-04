@@ -101,3 +101,5 @@ Boot-time optimization audit (2026-12-04)
 - Optimizations validated: binary PE export lookup, removal of unconditional 11MiB kernel FNV debug hash, and persistent NTFS directory-entry caching. Final clean handoff median was about 1.82-1.91s loader time versus about 2.17s before; full desktop boot validated at 111.63s.
 - Aggressive hardware-driver pruning was tested but caused an immediate post-handoff reset and was reverted; functionality parity takes priority.
 - The missing Users\Administrator profile in the copied reference image was restored from Users\Default. This removes the Explorer hard-error artifact in the validated Chily boot but did not materially reduce wall-clock boot time.
+
+Post-repair control note: after restoring the missing profile directory, a Microsoft-chain control remained in Personalized Settings beyond ten minutes and was terminated. This is further evidence that shell/user-mode initialization in the reference image, not loader code, is the dominant and unpredictable residual cost.
