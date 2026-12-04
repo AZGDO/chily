@@ -70,6 +70,7 @@ impl Section {
 }
 
 /// A parsed PE32+ image header.
+#[derive(Clone, Copy)]
 pub struct PeImage<'a> {
     pub data: &'a [u8],
     pub machine: u16,
@@ -364,6 +365,21 @@ impl<'a> PeImage<'a> {
         Ok(None)
     }
 
+    /// Find an exported function by ordinal in a mapped image.
+    pub fn export_by_ordinal(&self, mapped: &[u8], ordinal: u16) -> Result<Option<u32>, ChilyError> {
+        let dir = self.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+        if !dir.is_present() { return Ok(None); }
+        let base = dir.virtual_address as usize;
+        if base + 40 > mapped.len() { return Err(ChilyError::Truncated); }
+        let ordinal_base = read_u32(mapped, base + 16)?;
+        let number_of_functions = read_u32(mapped, base + 20)? as usize;
+        let functions = read_u32(mapped, base + 28)? as usize;
+        if (ordinal as u32) < ordinal_base { return Ok(None); }
+        let index = (ordinal as u32 - ordinal_base) as usize;
+        if index >= number_of_functions || functions + index * 4 + 4 > mapped.len() { return Ok(None); }
+        Ok(Some(read_u32(mapped, functions + index * 4)?))
+    }
+
     /// Resolve all imports naming `dll_name` against `provider` loaded at
     /// `provider_base`, patching the IAT in this mapped image.
     pub fn resolve_imports_from(
@@ -410,27 +426,78 @@ impl<'a> PeImage<'a> {
     pub fn resolve_all(
         &self,
         mapped: &mut [u8],
-        providers: &[(PeImage<'_>, &[u8], u64)],
+        providers: &[Option<(PeImage<'_>, &[u8], u64, &str)>],
+        self_base: u64,
     ) -> usize {
         let mut unresolved = 0usize;
         for index in 0..64 {
             let Ok(Some(desc)) = self.import_descriptor(index) else { break };
             let Some(desc) = Some(desc) else { break };
+            let dll = desc.dll_name();
+            let has_exact = providers.iter().flatten().any(|(_, _, _, pname)| pname.eq_ignore_ascii_case(dll));
             let thunk_rva = if desc.original_first_thunk != 0 { desc.original_first_thunk } else { desc.first_thunk } as usize;
             let iat_rva = desc.first_thunk as usize;
             for n in 0..4096usize {
                 if thunk_rva + n * 8 + 8 > mapped.len() || iat_rva + n * 8 + 8 > mapped.len() { break }
                 let Ok(thunk) = read_u64(mapped, thunk_rva + n * 8) else { break };
                 if thunk == 0 { break }
-                if thunk & (1u64 << 63) != 0 { unresolved += 1; continue }
+                if thunk & (1u64 << 63) != 0 {
+                    let ordinal = (thunk & 0xffff) as u16;
+                    let mut bound = false;
+                    for (pe, pmap, base, pname) in providers.iter().flatten() {
+                        if *base == self_base { continue }
+                        if has_exact && !pname.eq_ignore_ascii_case(dll) { continue }
+                        if let Ok(Some(rva)) = pe.export_by_ordinal(pmap, ordinal) {
+                            let value = base.wrapping_add(rva as u64);
+                            mapped[iat_rva + n * 8..iat_rva + n * 8 + 8].copy_from_slice(&value.to_le_bytes());
+                            bound = true;
+                            break;
+                        }
+                    }
+                    if !bound { unresolved += 1 }
+                    continue
+                }
                 let hint_name = thunk as usize;
                 if hint_name + 2 >= mapped.len() { break }
                 let Some(end) = mapped[hint_name + 2..].iter().position(|&b| b == 0) else { break };
                 let Ok(name) = core::str::from_utf8(&mapped[hint_name + 2..hint_name + 2 + end]) else { unresolved += 1; continue };
                 let mut bound = false;
-                for (pe, pmap, base) in providers {
+                for (pe, pmap, base, pname) in providers.iter().flatten() {
+                    if *base == self_base { continue }
+                    if has_exact && !pname.eq_ignore_ascii_case(dll) { continue }
                     if let Ok(Some(rva)) = pe.export_by_name(pmap, name) {
-                        let value = base.wrapping_add(rva as u64);
+                        let mut value = base.wrapping_add(rva as u64);
+                        // Forwarded exports point into the exporting image's export
+                        // directory as ASCII module.function strings. The Server 2022
+                        // hal.dll is almost entirely such forwards to ntoskrnl.
+                        let ed = pe.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+                        if ed.is_present() && rva >= ed.virtual_address && rva < ed.virtual_address.wrapping_add(ed.size) {
+                            let fr = rva as usize;
+                            if fr < pmap.len() {
+                                if let Some(end) = pmap[fr..].iter().position(|&b| b == 0) {
+                                    if let Ok(fwd) = core::str::from_utf8(&pmap[fr..fr + end]) {
+                                        if let Some(dot) = fwd.find('.') {
+                                            let fname = &fwd[dot + 1..];
+                                            // hal.dll forwards to ntoskrnl; the kernel is
+                                            // by far the largest provider image here.
+                                            let mut best_len = 0usize;
+                                            let mut best_val = None;
+                                            for (pe2, pm2, b2, _) in providers.iter().flatten() {
+                                                if pm2.len() > best_len {
+                                                    best_len = pm2.len();
+                                                    best_val = Some((pe2, pm2, b2));
+                                                }
+                                            }
+                                            if let Some((pe2, pm2, b2)) = best_val {
+                                                if let Ok(Some(rr)) = pe2.export_by_name(pm2, fname) {
+                                                    value = (*b2).wrapping_add(rr as u64);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         mapped[iat_rva + n * 8..iat_rva + n * 8 + 8].copy_from_slice(&value.to_le_bytes());
                         bound = true;
                         break;

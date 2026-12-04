@@ -270,6 +270,25 @@ pub unsafe fn init_paging(bs: BootServicesRef, map: &mut MemoryMap) -> Result<()
     // Windows canonical self-map. Point one PML4 slot back at the root.
     let idx = ((SELFMAP >> 39) & 0x1ff) as usize;
     unsafe { (pml4 as *mut u64).add(idx).write(pte_present_write(pml4)) };
+    // Windows Server 2022 selects and installs its dynamic PTE self-map slot
+    // itself during MiRebaseDynamicRelocationRegions. Do not pre-populate the
+    // dynamic region: top-level VA assignment allocates those PML4 slots.
+
+    // The AMD64 HAL requires page directories for the last four megabytes of
+    // virtual address space to exist before kernel entry. It uses
+    // 0xffffffffffc00000 as a temporary mapping window while initializing its
+    // own memory allocator. Leaf PTEs are intentionally left clear.
+    let hi1 = ((HAL_MEMORY >> 39) & 0x1ff) as usize;
+    let hi2 = ((HAL_MEMORY >> 30) & 0x1ff) as usize;
+    let hi3 = ((HAL_MEMORY >> 21) & 0x1ff) as usize;
+    let pdpt_hi = unsafe { alloc_table(bs, map) }?;
+    unsafe { (pml4 as *mut u64).add(hi1).write(pte_present_write(pdpt_hi)) };
+    let pd_hi = unsafe { alloc_table(bs, map) }?;
+    unsafe { (pdpt_hi as *mut u64).add(hi2).write(pte_present_write(pd_hi)) };
+    for i in 0..2usize {
+        let pt_hi = unsafe { alloc_table(bs, map) }?;
+        unsafe { (pd_hi as *mut u64).add(hi3 + i).write(pte_present_write(pt_hi)) };
+    }
 
     let _ = HAL_MEMORY;
     Ok(())
@@ -304,7 +323,7 @@ pub unsafe fn build_mdl(bs: BootServicesRef, map: &mut MemoryMap, list_head_va: 
     // tables that reserve further entries. Everything is finalized before
     // serialization so list length and links are consistent.
     let count = map.len + 64;
-    let bytes = count * 0x28;
+    let bytes = count * 0x30;
     let pages = ((bytes + PAGE as usize - 1) / PAGE as usize) as u64;
     let pa = unsafe { map.allocate_mapped(bs, pages, LOADER_MEMORY_DATA) }?;
     let va = map.find_va(pa).ok_or(crate::efi::EFI_LOAD_ERROR)?;
@@ -319,15 +338,15 @@ pub unsafe fn build_mdl(bs: BootServicesRef, map: &mut MemoryMap, list_head_va: 
     }
 
     for i in 0..map.len {
-        let at = pa + i as u64 * 0x28;
-        let next = if i + 1 < map.len { va + (i as u64 + 1) * 0x28 } else { list_head_va };
-        let prev = if i == 0 { list_head_va } else { va + (i as u64 - 1) * 0x28 };
+        let at = pa + i as u64 * 0x30;
+        let next = if i + 1 < map.len { va + (i as u64 + 1) * 0x30 } else { list_head_va };
+        let prev = if i == 0 { list_head_va } else { va + (i as u64 - 1) * 0x30 };
         unsafe {
             (at as *mut u64).write(next);
             ((at + 8) as *mut u64).write(prev);
-            ((at + 0x10) as *mut u32).write(map.entries[i].typ);
-            ((at + 0x18) as *mut u64).write(map.entries[i].pa / PAGE);
-            ((at + 0x20) as *mut u64).write(map.entries[i].pages);
+            ((at + 0x18) as *mut u32).write(map.entries[i].typ);
+            ((at + 0x20) as *mut u64).write(map.entries[i].pa / PAGE);
+            ((at + 0x28) as *mut u64).write(map.entries[i].pages);
         }
     }
 

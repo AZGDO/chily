@@ -50,13 +50,13 @@ pub struct Ntfs {
 /// Scratch memory for NTFS parsing.
 pub struct NtfsScratch {
     pub inode: [u8; 4096],
-    pub index_root: [u8; 1024],
+    pub index_root: [u8; 4096],
     pub index_record: [u8; 8192],
 }
 
 impl NtfsScratch {
     pub const fn new() -> Self {
-        Self { inode: [0; 4096], index_root: [0; 1024], index_record: [0; 8192] }
+        Self { inode: [0; 4096], index_root: [0; 4096], index_record: [0; 8192] }
     }
 }
 
