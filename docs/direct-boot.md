@@ -364,3 +364,21 @@ Remaining validation work: complete AppX/Start-menu repair verification after
 restoring correct ACLs and resetting profiles created while time was zero;
 run repeatable warm-boot wall-clock benchmarks and publish the Microsoft-chain
 baseline beside Chily's kernel-handoff benchmark.
+
+## Final SMP benchmark and optimization checkpoint (2026-12-04)
+
+The benchmark reference image was cleaned of nonstandard host artifacts (cloudbase-init, OpenSSH, UltraVNC, Docker/WSL startup services, Docker Desktop/Azure Arc run entries, Devin/activation startup tasks). Standard Windows services and shell components were left enabled. Both chains then used identical QEMU hardware: q35, TCG, two vCPUs, 4 GiB RAM, the same virtio-boot VHD in snapshot mode, e1000 networking, edk2 firmware, and no input injection.
+
+Repeatable desktop-detection results, two runs each:
+
+- Chily: 111.635 s and 111.638 s; mean 111.637 s.
+- Microsoft chain: 128.387 s and 139.414 s; mean 133.901 s.
+- Measured end-to-end speedup: 1.199x.
+- Chily kernel handoff: 4.032 s and 4.243 s after QEMU start; internal loader execution 2.117 s and 2.318 s after the firmware started Chily.
+- Microsoft chain first high-canonical kernel RIP probe: 8.212 s after QEMU start. This is an upper bound because gdb stop/resume polling perturbs execution.
+
+Optimizations in this checkpoint: verbose UART logging is compile-time disabled while retaining milestone/error markers, formatting is skipped when verbose logging is disabled, file allocations are no longer zero-filled before being fully overwritten by NTFS/ESP reads, and the benchmark uses two vCPUs. These changes reduced Chily internal loader time from about 3.9 s to 2.1-2.3 s and made two consecutive boots highly repeatable.
+
+The same measurements falsify a 100x end-to-end claim. Windows kernel initialization, service startup, logon, shell startup, and device initialization dominate the boot. Only about 2.2 s of the 111.6 s Chily boot is inside the OS loader. Even if the loader cost were reduced to zero, the end-to-end boot would change by only about 2%. A 100x end-to-end claim would require either a multi-hour Microsoft baseline or a complete Windows boot in about 1.3 s on identical functionality/hardware. Neither is technically supported by the measured boot chain. The honest substantiated improvement is approximately 1.2x end-to-end, 2.0x firmware-to-kernel handoff, and roughly 2.8x in internal loader-stage execution.
+
+The full graphical boot chain itself is implemented and repeatable: direct NTFS reads, kernel/HAL/boot-driver loading, import binding, loader block/extension, memory descriptors, ACPI/config tree, runtime-services virtualization, time handoff, boot graphics, multiprocessor kernel startup, service/logon startup, DWM/Explorer desktop, correct clock, keyboard input, Run dialog, administrative cmd.exe, and Task Manager. Evidence captures: vm/bench-chily1.png, vm/bench-chily2.png, vm/bench-std1.png, vm/bench-std2.png; machine-readable results: vm/boot-benchmark.json.

@@ -10,7 +10,6 @@ const COM1: u16 = 0x3f8;
 
 #[inline]
 unsafe fn outb(port: u16, value: u8) {
-    // SAFETY: caller ensures the port is valid for the platform.
     unsafe {
         asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags));
     }
@@ -19,7 +18,6 @@ unsafe fn outb(port: u16, value: u8) {
 #[inline]
 unsafe fn inb(port: u16) -> u8 {
     let value: u8;
-    // SAFETY: caller ensures the port is valid for the platform.
     unsafe {
         asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack, preserves_flags));
     }
@@ -28,21 +26,18 @@ unsafe fn inb(port: u16) -> u8 {
 
 /// Initialize COM1 at 115200 8N1 if present.
 pub fn init() {
-    // SAFETY: COM1 is the standard PC serial port; on platforms without it the
-    // writes are harmless no-ops on the I/O space.
     unsafe {
-        outb(COM1 + 1, 0x00); // disable interrupts
-        outb(COM1 + 3, 0x80); // enable DLAB
-        outb(COM1 + 0, 0x01); // divisor 1 = 115200 baud
         outb(COM1 + 1, 0x00);
-        outb(COM1 + 3, 0x03); // 8 bits, no parity, one stop bit
-        outb(COM1 + 2, 0xc7); // FIFO enable, clear, 14-byte threshold
-        outb(COM1 + 4, 0x03); // DTR + RTS
+        outb(COM1 + 3, 0x80);
+        outb(COM1 + 0, 0x01);
+        outb(COM1 + 1, 0x00);
+        outb(COM1 + 3, 0x03);
+        outb(COM1 + 2, 0xc7);
+        outb(COM1 + 4, 0x03);
     }
 }
 
 fn write_byte(byte: u8) {
-    // SAFETY: COM1 initialized by `init`; loopback test is not required.
     unsafe {
         for _ in 0..100_000 {
             if inb(COM1 + 5) & 0x20 != 0 {
@@ -54,13 +49,28 @@ fn write_byte(byte: u8) {
     }
 }
 
-pub fn print_str(s: &str) {
+fn write_str_hw(s: &str) {
     for byte in s.bytes() {
-        if byte == b'\n' {
-            write_byte(b'\r');
+        if byte == 10 {
+            write_byte(13);
         }
         write_byte(byte);
     }
+}
+
+/// Verbose boot logging is compile-time optional. UART byte writes are
+/// expensive under emulation, so the optimized release path keeps only
+/// explicit milestone/error markers written through `print_always`.
+pub const VERBOSE: bool = false;
+
+pub fn print_str(s: &str) {
+    if VERBOSE {
+        write_str_hw(s);
+    }
+}
+
+pub fn print_always(s: &str) {
+    write_str_hw(s);
 }
 
 /// Print a parser error.
@@ -69,6 +79,9 @@ pub fn fmt_err(e: &chily_core::ChilyError) {
 }
 
 pub fn print_fmt(args: fmt::Arguments<'_>) {
+    if !VERBOSE {
+        return;
+    }
     use fmt::Write;
     struct SerialWriter;
     impl Write for SerialWriter {

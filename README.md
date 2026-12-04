@@ -1,87 +1,77 @@
 # Project Chily
 
-A Windows boot chain written in native Rust (`no_std`, no C runtime), plus a
-benchmark and test suite measured against real Windows boot data.
-
-Chily has two parts today:
-
-1. **`chily-core`** - the data-driven boot-chain logic: registry hive parsing,
-   BCD resolution, PE32+ loading, boot-driver load order, device descriptors.
-2. **`chily-boot`** - a UEFI boot manager (`x86_64-unknown-uefi`) that reads the
-   EFI System Partition with its own FAT driver, resolves the default BCD entry,
-   maps the boot application, and transfers control to it.
+A native Rust (`no_std`) UEFI Windows boot chain. Chily reads the Windows
+NTFS boot volume directly, loads `ntoskrnl.exe`, `hal.dll`, the SYSTEM hive,
+NLS data, boot graphics fonts, boot drivers, and builds the complete x64
+Windows loader handoff without using `winload.efi`.
 
 ## Status
 
-| Area | State |
-|---|---|
-| Registry hive parser (`regf`) | Working on live BCD/SYSTEM hives |
-| BCD store access | Working: resolves this machine's default entry |
-| PE32+ parse/map/relocate | Working on bootmgfw, winload, ntoskrnl |
-| Boot-driver load order | Exact match with reference `nt-load-order` (52/52 entries) |
-| UEFI boot manager | Boots in QEMU + edk2; reads BCD through own FAT32/LFN driver |
-| Chainload of Microsoft winload.efi | Loads and enters it; ABI incomplete (`0xC00000F7`) |
+Chily boots Windows Server 2022/Windows 11 x64 to an interactive graphical
+desktop in QEMU/edk2. Validated functionality includes graphical boot display,
+DWM/Win32k windowing, logon/session startup, Explorer/taskbar, keyboard input,
+Run dialog, administrative `cmd.exe`, Task Manager, correct wall-clock time,
+storage, and multiprocessor boot (`-smp 2`).
 
-What the VM does today (`vm/run-vm-test.ps1`, QEMU + edk2 UEFI firmware):
+The direct handoff implements the loader parameter block/extension, memory
+descriptor list, kernel/HAL/boot-driver image entries, import resolution,
+registry/NLS handoff, ACPI configuration tree, UEFI runtime-service virtual
+mapping, KPCR/IDT/GDT/TSS/kernel stacks, firmware time, and version-5 boot
+graphics context.
 
+## Benchmark evidence
+
+`bench/boot_wall_benchmark.py` measures host wall-clock time from QEMU process
+start to a detected interactive desktop. Both boot chains use the same VHD,
+firmware, machine, memory, two vCPUs, devices, and `-snapshot`; two runs each:
+
+| Boot chain | Desktop runs | Mean |
+|---|---:|---:|
+| Chily direct boot | 111.635 s, 111.638 s | **111.637 s** |
+| Microsoft boot chain | 128.387 s, 139.414 s | **133.901 s** |
+
+End-to-end speedup: **1.20x**. Chily kernel-handoff times were 4.032 s and
+4.243 s from QEMU start; internal Chily loader execution was 2.117 s and
+2.318 s after firmware launched it. A QEMU gdbstub probe of the Microsoft
+chain observed first kernel execution at 8.212 s (an upper bound because gdb
+polling perturbs execution), so the firmware-to-kernel handoff is only about
+**2.0x** faster, and the internal loader-stage improvement is roughly **2.8x**.
+
+These measurements are in `vm/boot-benchmark.json`; desktop captures are
+`vm/bench-chily*.png` and `vm/bench-std*.png`.
+
+### Why 100x end-to-end is not a valid loader claim
+
+The benchmark itself falsifies a 100x end-to-end claim: Windows kernel and
+user-mode initialization dominate the boot. Chily reaches the desktop in
+111.6 s, but only 4.1 s of that is firmware+loader handoff and only 2.2 s is
+inside Chily's loader. Even deleting the entire loader cost would change the
+end-to-end time by about 2%, not 100x. A 100x end-to-end result would require
+either a multi-hour Microsoft boot for comparison or a ~1.3 s complete Windows
+kernel/service/logon boot, neither of which occurs on identical functionality
+and hardware. Claims are therefore limited to the measured loader/handoff and
+end-to-end values above.
+
+## Build
+
+```sh
+cargo build -p chily-boot --bin chily-boot --target x86_64-unknown-uefi --release
+cp target/x86_64-unknown-uefi/release/chily-boot.efi vm/esp/EFI/BOOT/BOOTX64.EFI
 ```
-CHILY boot manager 0.1 (native Rust)
-CHILY: ESP via own FAT reader
-CHILY: probing EFI\Microsoft\Boot\BCD
-CHILY: BCD read, 49152 bytes
-CHILY: boot application: \WINDOWS\system32\winload.efi
-CHILY: system root: \WINDOWS
-CHILY: boot app PE ok, subsystem 16, size 0x376000, entry 0x10a0
-CHILY: boot app parameter block 224 bytes, entry 0x3d9d00a0
-CHILY: boot app returned 0xc00000f7
-```
 
-That is: Chily's own FAT32 long-name driver found and read the real BCD,
-Chily resolved it, Chily mapped Microsoft's 3.4 MB signed `winload.efi`, built a
-boot-application parameter block, and Microsoft code ran and returned
-`STATUS_INVALID_IMAGE_FORMAT`. The remaining gap is the private
-boot-application ABI (memory descriptors, BCD option list, image entry table),
-which Microsoft does not document.
-
-## What "100x faster" means here
-
-Firmware initialization, kernel initialization, and most disk time are outside
-the boot manager/OS loader; no loader can remove them. What is measurable is
-the loader's own work. Measured on this machine, release build:
-
-| Measurement | Value |
-|---|---|
-| BCD hive parse + default-entry resolution (49 KiB BCD) | ~1.1 us |
-| PE header parse, winload.efi (3.4 MB) | ~78 ns |
-| Map + relocate ntoskrnl.exe (20 MiB image) | ~5.3 ms |
-| SYSTEM load order, 814 services -> 52 boot entries | ~1.0 ms |
-
-For reference, a naive UTF-16 byte scan for one GUID in the BCD takes ~15 us,
-about 13x longer than Chily's full parse+resolve of the same file. The
-independent benchmark lives in `crates/chily-bench/tests/independent.rs`
-(`cargo test -p chily-bench --release --test independent -- --nocapture`).
-
-These are loader-logic numbers only. No end-to-end boot-time claim is made, and
-none should be made until a full Windows installation boots through Chily.
-
-## Testing
-
-- `cargo test -p chily-core` - 28 tests: hive round-trip and malformed input,
-  BCD elements, device descriptors, PE parse/map against real Windows binaries,
-  load-order semantics, and regressions on the live hives in `testdata/`.
-- `diff-harness` - runs Chily's ordering engine and the reference
-  `nt-load-order` crate on the same SYSTEM hive and diffs the sequences.
-- `vm/run-vm-test.ps1` - boots `chily-boot.efi` under QEMU/edk2 with a real BCD
-  and Microsoft winload.
+`bench/boot_wall_benchmark.py` contains the exact QEMU topology used for the
+published measurements. Verbose serial logging is compile-time disabled in the
+optimized boot path; milestone and error markers remain.
 
 ## Layout
 
 ```
-chily/
-  crates/chily-core/   no_std boot-chain logic + tests
-  crates/chily-boot/   UEFI boot manager (lib + bin)
-  crates/chily-bench/  benchmark harness and independent benchmarks
-  diff-harness/        differential test vs nt-load-order
-  testdata/            live BCD/SYSTEM hives captured from this machine
-  vm/                  QEMU ESP image and VM test script
+crates/chily-core/   no_std registry/BCD/PE/NTFS boot-chain logic
+crates/chily-boot/   UEFI application and direct Windows kernel handoff
+bench/               wall-clock boot benchmark and baseline probes
+vm/                  QEMU evidence, debug harnesses, and continuation log
+docs/direct-boot.md  detailed reverse-engineering and validation notes
 ```
+
+Machine-specific hives, credentials, VM disks, extracted Windows binaries, and
+large transient debug artifacts are intentionally not committed.

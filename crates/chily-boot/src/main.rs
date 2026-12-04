@@ -48,7 +48,7 @@ const MAX_IMAGE_SIZE: usize = 48 * 1024 * 1024;
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(image_handle: EfiHandle, system_table: *mut SystemTable) -> EfiStatus {
     serial::init();
-    serial::print_str("\r\nCHILY boot manager 0.1 (native Rust)\r\n");
+    serial::print_always("\r\nCHILY boot manager 0.1 (native Rust)\r\n");
 
     let st = unsafe { &mut *system_table };
     let bs = BootServicesRef(st.boot_services);

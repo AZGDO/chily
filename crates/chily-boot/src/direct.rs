@@ -124,8 +124,12 @@ unsafe fn read_esp_file(
     }
     unsafe { ((*file).close)(file) };
     if got == 0 { return Err(EFI_LOAD_ERROR); }
-    let (pa, va) = unsafe { allocate_next(bs, map, pages_for(got as u64), typ) }?;
+    let pages = pages_for(got as u64);
+    let pa = unsafe { map.allocate_mapped(bs, pages, typ) }?;
+    let va = map.find_va(pa).ok_or(EFI_LOAD_ERROR)?;
     unsafe { ptr::copy_nonoverlapping(stage.as_ptr(), pa as *mut u8, got) };
+    let tail = (pages * PAGE) as usize - got;
+    if tail != 0 { unsafe { ptr::write_bytes((pa + got as u64) as *mut u8, 0, tail) }; }
     Ok((pa, va, got as u64))
 }
 
@@ -165,10 +169,15 @@ unsafe fn read_ntfs_file(
     let size = ntfs.file_size(reader, inode, scratch).map_err(|_| EFI_LOAD_ERROR)?;
     if size == 0 || size > MAX_FILE { return Err(EFI_LOAD_ERROR); }
     let pages = pages_for(size);
-    let (pa, va) = unsafe { allocate_next(bs, map, pages, typ) }?;
+    // File contents fully overwrite the allocation; avoid zero-filling tens of
+    // megabytes before the read. Only the final page tail needs scrubbing.
+    let pa = unsafe { map.allocate_mapped(bs, pages, typ) }?;
+    let va = map.find_va(pa).ok_or(EFI_LOAD_ERROR)?;
     let slice = unsafe { core::slice::from_raw_parts_mut(pa as *mut u8, size as usize) };
     let got = ntfs.read_file(reader, inode, 0, slice, scratch).map_err(|_| EFI_LOAD_ERROR)?;
     if got as u64 != size { return Err(EFI_LOAD_ERROR); }
+    let tail = (pages * PAGE - size) as usize;
+    if tail != 0 { unsafe { ptr::write_bytes((pa + size) as *mut u8, 0, tail) }; }
     Ok((pa, va, size))
 }
 
@@ -1447,6 +1456,6 @@ let kernel = unsafe { load_pe_at(bs, &mut map, kfile_pa, kfile_size, memory::KER
 ", stt));
     }
 
-    serial::print_str("CHILY: calling KiSystemStartup\r\n");
+    serial::print_always("CHILY: calling KiSystemStartup\r\n");
     unsafe { crate::x64::enter_kernel(rsp0, store_va, kernel.entry) }
 }

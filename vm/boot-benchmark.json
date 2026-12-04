@@ -1,0 +1,70 @@
+{
+  "runs": [
+    {
+      "mode": "chily",
+      "run": 1,
+      "total_desktop": 111.63473916053772,
+      "kernel_handoff": 4.032140016555786,
+      "loader_start": 1.915088415145874,
+      "loader_duration": 2.117051601409912,
+      "score": [
+        0.735625,
+        0.2636607142857143
+      ]
+    },
+    {
+      "mode": "chily",
+      "run": 2,
+      "total_desktop": 111.6384105682373,
+      "kernel_handoff": 4.243138790130615,
+      "loader_start": 1.9251031875610352,
+      "loader_duration": 2.31803560256958,
+      "score": [
+        0.7209821428571429,
+        0.2750892857142857
+      ]
+    },
+    {
+      "mode": "std",
+      "run": 1,
+      "total_desktop": 128.38687229156494,
+      "kernel_handoff": null,
+      "loader_start": null,
+      "loader_duration": null,
+      "score": [
+        0.7205357142857143,
+        0.2755357142857143
+      ]
+    },
+    {
+      "mode": "std",
+      "run": 2,
+      "total_desktop": 139.41440534591675,
+      "kernel_handoff": null,
+      "loader_start": null,
+      "loader_duration": null,
+      "score": [
+        0.7208035714285714,
+        0.27517857142857144
+      ]
+    }
+  ],
+  "summary": {
+    "chily_desktop_mean": 111.63657486438751,
+    "chily_desktop_runs": [
+      111.63473916053772,
+      111.6384105682373
+    ],
+    "chily_handoff_mean": 4.137639403343201,
+    "chily_handoff_runs": [
+      4.032140016555786,
+      4.243138790130615
+    ],
+    "std_desktop_mean": 133.90063881874084,
+    "std_desktop_runs": [
+      128.38687229156494,
+      139.41440534591675
+    ],
+    "end_to_end_speedup": 1.1994334202872041
+  }
+}

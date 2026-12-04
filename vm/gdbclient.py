@@ -5,7 +5,7 @@ class Gdb:
         self.s=socket.create_connection((host,port),timeout=5)
         self.s.settimeout(2)
         self.s.sendall(b'+')
-        import time; time.sleep(0.1)
+        import time; time.sleep(0.001)
     def _sum(self,b): return sum(b)&0xff
     def _readpkt(self):
         # returns payload bytes, handles acks/checksum
@@ -23,7 +23,7 @@ class Gdb:
             buf+=c
         cs=self.s.recv(2)
         self.s.sendall(b'+')
-        import time; time.sleep(0.1)
+        import time; time.sleep(0.001)
         if len(cs)!=2 or int(cs,16)!=self._sum(buf):
             raise ValueError(('bad checksum',buf,cs))
         return buf
