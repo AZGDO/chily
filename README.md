@@ -11,13 +11,15 @@ Chily boots Windows Server 2022/Windows 11 x64 to an interactive graphical
 desktop in QEMU/edk2. Validated functionality includes graphical boot display,
 DWM/Win32k windowing, logon/session startup, Explorer/taskbar, keyboard input,
 Run dialog, administrative `cmd.exe`, Task Manager, correct wall-clock time,
-storage, and multiprocessor boot (`-smp 2`).
+storage, multiprocessor boot (`-smp 2`), and networking. The e1000/Intel PRO/1000 adapter is Up at 1 Gbps, receives DHCP IPv4 `10.0.2.15`, `tcpip`/`wfplwfs` are running, gateway ping succeeds, and DNS resolves external names.
 
 The direct handoff implements the loader parameter block/extension, memory
 descriptor list, kernel/HAL/boot-driver image entries, import resolution,
 registry/NLS handoff, ACPI configuration tree, UEFI runtime-service virtual
 mapping, KPCR/IDT/GDT/TSS/kernel stacks, firmware time, and version-5 boot
-graphics context.
+graphics context. Boot-start network drivers `ksecpkg.sys`, `tcpip.sys`, and
+`wfplwfs.sys` plus their recursive dependency `fwpkclnt.sys` are loaded in
+the same handoff.
 
 ## Benchmark evidence
 
