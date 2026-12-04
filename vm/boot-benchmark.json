@@ -1,0 +1,79 @@
+{
+  "runs": [
+    {
+      "mode": "std",
+      "run": 1,
+      "total_desktop": 128.38687229156494,
+      "kernel_handoff": null,
+      "loader_start": null,
+      "loader_duration": null,
+      "score": [
+        0.7205357142857143,
+        0.2755357142857143
+      ]
+    },
+    {
+      "mode": "std",
+      "run": 2,
+      "total_desktop": 139.41440534591675,
+      "kernel_handoff": null,
+      "loader_start": null,
+      "loader_duration": null,
+      "score": [
+        0.7208035714285714,
+        0.27517857142857144
+      ]
+    },
+    {
+      "mode": "chily",
+      "run": 3,
+      "total_desktop": 111.62467932701111,
+      "kernel_handoff": 3.7295796871185303,
+      "loader_start": 1.7128512859344482,
+      "loader_duration": 2.016728401184082,
+      "score": [
+        0.7210714285714286,
+        0.275
+      ]
+    },
+    {
+      "mode": "chily",
+      "run": 4,
+      "total_desktop": 100.72102904319763,
+      "kernel_handoff": 4.045156478881836,
+      "loader_start": 1.7251763343811035,
+      "loader_duration": 2.3199801445007324,
+      "score": [
+        0.7211607142857143,
+        0.275
+      ]
+    }
+  ],
+  "summary": {
+    "chily_desktop_mean": 106.17285418510437,
+    "chily_desktop_runs": [
+      111.62467932701111,
+      100.72102904319763
+    ],
+    "chily_handoff_mean": 3.887368083000183,
+    "chily_handoff_runs": [
+      3.7295796871185303,
+      4.045156478881836
+    ],
+    "chily_loader_mean": 2.1683542728424072,
+    "chily_loader_runs": [
+      2.016728401184082,
+      2.3199801445007324
+    ],
+    "std_desktop_mean": 133.90063881874084,
+    "std_desktop_runs": [
+      128.38687229156494,
+      139.41440534591675
+    ],
+    "std_first_kernel_rip_probe": 8.211649656295776,
+    "end_to_end_speedup": 1.2611570052105332,
+    "handoff_speedup_upper_bound": 2.1123931361699637,
+    "estimated_loader_stage_speedup": 2.9108018626596897,
+    "notes": "Chily runs 3-4 use the final network-complete build (tcpip/wfplwfs/ksecpkg/fwpkclnt). Microsoft baseline uses the same VHD/topology. Microsoft kernel-RIP probe is an upper bound because gdb polling perturbs execution."
+  }
+}

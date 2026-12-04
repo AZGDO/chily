@@ -143,13 +143,12 @@ pub unsafe fn enter_kernel(stack: u64, loader_block: u64, entry: u64) -> ! {
             // rsp % 16 == 8 at entry, as a call instruction would leave it.
             // A bare jmp with the page-aligned stack top violates that and the
             // kernel faults on its first movaps spill.
-            "mov rsp, {0}",
+            "mov rsp, r8",
             "sub rsp, 8",
-            "mov rcx, {1}",
-            "jmp {2}",
-            in(reg) stack,
-            in(reg) loader_block,
-            in(reg) entry,
+            "jmp rdx",
+            in("r8") stack,
+            in("rcx") loader_block,
+            in("rdx") entry,
             in("rax") 0xffu64,
             options(noreturn)
         );
