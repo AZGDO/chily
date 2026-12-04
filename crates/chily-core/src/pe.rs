@@ -256,9 +256,7 @@ impl<'a> PeImage<'a> {
             return Err(ChilyError::BufferTooSmall);
         }
         let size = self.size_of_image as usize;
-        for b in &mut image[..size] {
-            *b = 0;
-        }
+        unsafe { core::ptr::write_bytes(image.as_mut_ptr(), 0, size) };
         let headers = core::cmp::min(self.size_of_headers as usize, self.data.len());
         image[..headers].copy_from_slice(&self.data[..headers]);
         for section in self.sections() {
@@ -351,20 +349,29 @@ impl<'a> PeImage<'a> {
         let functions = read_u32(mapped, base + 28)? as usize;
         let names = read_u32(mapped, base + 32)? as usize;
         let ordinals = read_u32(mapped, base + 36)? as usize;
-        for i in 0..number_of_names {
-            let nrva = read_u32(mapped, names + i * 4)? as usize;
+        // PE export name tables are sorted. Binary search is important here:
+        // boot import binding otherwise performs millions of string scans under TCG.
+        let wanted_b = wanted.as_bytes();
+        let mut lo = 0usize;
+        let mut hi = number_of_names;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let nrva = read_u32(mapped, names + mid * 4)? as usize;
             if nrva >= mapped.len() { return Err(ChilyError::BadOffset); }
             let end = mapped[nrva..].iter().position(|&b| b == 0).ok_or(ChilyError::Truncated)?;
             let name = &mapped[nrva..nrva + end];
-            if name == wanted.as_bytes() {
-                let ord = read_u16(mapped, ordinals + i * 2)? as usize;
-                let rva = read_u32(mapped, functions + ord * 4)?;
-                return Ok(Some(rva));
+            match name.cmp(wanted_b) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => {
+                    let ord = read_u16(mapped, ordinals + mid * 2)? as usize;
+                    let rva = read_u32(mapped, functions + ord * 4)?;
+                    return Ok(Some(rva));
+                }
             }
         }
         Ok(None)
     }
-
     /// Find an exported function by ordinal in a mapped image.
     pub fn export_by_ordinal(&self, mapped: &[u8], ordinal: u16) -> Result<Option<u32>, ChilyError> {
         let dir = self.directory(IMAGE_DIRECTORY_ENTRY_EXPORT);

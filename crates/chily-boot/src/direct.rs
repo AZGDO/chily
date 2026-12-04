@@ -1064,11 +1064,6 @@ pub unsafe fn direct_boot(image_handle: EfiHandle, st: &mut SystemTable, bs: Boo
 
     serial::print_str("CHILY: loading kernel, HAL, registry and NLS from NTFS\r\n");
     let (kfile_pa, _kfile_va, kfile_size) = unsafe { read_ntfs_file(bs, &mut map, &ntfs, &mut reader, r"Windows\System32\ntoskrnl.exe", memory::LOADER_SYSTEM_BLOCK) }?;
-        let mut ksum = 0u64;
-    for i in 0..kfile_size {
-        ksum = ksum.wrapping_mul(0x100000001b3).wrapping_add(unsafe { ptr::read((kfile_pa + i) as *const u8) } as u64);
-    }
-    print_hex64("CHILY: ntoskrnl file fnv ", ksum);
 let kernel = unsafe { load_pe_at(bs, &mut map, kfile_pa, kfile_size, memory::KERNEL_IMAGE_VA, memory::LOADER_SYSTEM_CODE) }?;
     // Server 2022 deliberately bugchecks if RtlQueryFeatureConfiguration runs
     // above APC level outside a power transition. Early storage interrupt

@@ -398,3 +398,10 @@ An initial interactive result suggested mouse button input might be Chily-specif
 ## Final network-complete benchmark (supersedes earlier pre-network numbers)
 
 After adding the network boot drivers and dependency, two clean serial benchmark boots measured desktop at 111.625 s and 100.721 s (mean 106.173 s). The same Microsoft baseline remained 128.387 s and 139.414 s (mean 133.901 s). Final measured end-to-end speedup is therefore 1.261x. Chily kernel handoff was 3.730/4.045 s (mean 3.887 s); internal loader execution was 2.017/2.320 s (mean 2.168 s). Against the Microsoft first-kernel-RIP upper-bound probe at 8.212 s, handoff speedup is about 2.11x and estimated internal loader-stage speedup about 2.91x. These are the authoritative numbers in vm/boot-benchmark.json. They still falsify 100x end-to-end for the reasons above: the loader is only about 2% of total boot time.
+
+Boot-time optimization audit (2026-12-04)
+- Visual phase profile before repair: Chily logon 63.1s/desktop 127.8s; Microsoft logon 89.0s/desktop 145.2s. Post-logon shell initialization, not loader code, dominates both chains.
+- Loader TSC profile showed extra boot-file reads dominating; about 60% was repeated NTFS directory-index scanning and about 40% data reads. PE mapping/import binding was minor after export binary search.
+- Optimizations validated: binary PE export lookup, removal of unconditional 11MiB kernel FNV debug hash, and persistent NTFS directory-entry caching. Final clean handoff median was about 1.82-1.91s loader time versus about 2.17s before; full desktop boot validated at 111.63s.
+- Aggressive hardware-driver pruning was tested but caused an immediate post-handoff reset and was reverted; functionality parity takes priority.
+- The missing Users\Administrator profile in the copied reference image was restored from Users\Default. This removes the Explorer hard-error artifact in the validated Chily boot but did not materially reduce wall-clock boot time.

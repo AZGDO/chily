@@ -159,6 +159,48 @@ fn ascii_casecmp(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
     a.len().cmp(&b.len())
 }
 
+
+const DIR_CACHE_SLOTS: usize = 8;
+const DIR_CACHE_ENTRIES: usize = 1024;
+
+#[derive(Clone, Copy)]
+struct DirCacheEntry { inode: u64, len: u8, name: [u8; 255] }
+#[derive(Clone, Copy)]
+struct DirCache { dir: u64, len: usize, entries: [DirCacheEntry; DIR_CACHE_ENTRIES] }
+const EMPTY_CACHE_ENTRY: DirCacheEntry = DirCacheEntry { inode: 0, len: 0, name: [0; 255] };
+static mut DIR_CACHES: [DirCache; DIR_CACHE_SLOTS] = [DirCache { dir: 0, len: 0, entries: [EMPTY_CACHE_ENTRY; DIR_CACHE_ENTRIES] }; DIR_CACHE_SLOTS];
+
+fn dir_cache_lookup(dir: u64, wanted: &[u8]) -> Option<u64> {
+    unsafe {
+        for cache in (*core::ptr::addr_of_mut!(DIR_CACHES)).iter_mut() {
+            if cache.dir != dir { continue }
+            for ent in &cache.entries[..cache.len] {
+                if ascii_casecmp(wanted, &ent.name[..ent.len as usize]).is_eq() { return Some(ent.inode) }
+            }
+        }
+    }
+    None
+}
+
+fn dir_cache_insert(dir: u64, inode: u64, name: &[u8; 255], len: usize) {
+    if len == 0 { return }
+    unsafe {
+        let caches = &mut *core::ptr::addr_of_mut!(DIR_CACHES);
+        let mut slot = None;
+        for (i, cache) in caches.iter().enumerate() {
+            if cache.dir == dir { slot = Some(i); break }
+            if cache.dir == 0 && slot.is_none() { slot = Some(i) }
+        }
+        let i = slot.unwrap_or(DIR_CACHE_SLOTS - 1);
+        if caches[i].dir != dir { caches[i] = DirCache { dir, len: 0, entries: [EMPTY_CACHE_ENTRY; DIR_CACHE_ENTRIES] }; }
+        let cache = &mut caches[i];
+        if cache.len < DIR_CACHE_ENTRIES {
+            cache.entries[cache.len] = DirCacheEntry { inode, len: len as u8, name: *name };
+            cache.len += 1;
+        }
+    }
+}
+
 impl Ntfs {
     pub fn init<R: BlockRead>(reader: &mut R) -> Result<Self, ChilyError> {
         let mut boot = [0u8; 512];
@@ -226,7 +268,7 @@ impl Ntfs {
         Ok(inode)
     }
 
-    fn entry_file(&self, ent: &[u8], wanted: &[u8]) -> Option<Result<u64, ChilyError>> {
+    fn entry_parts(&self, ent: &[u8]) -> Option<(u64, [u8; 255], usize)> {
         let stream_len = read_u16(ent, 10).ok()? as usize;
         if stream_len < 0x42 { return None; }
         let nlen = *ent.get(16 + 0x40)? as usize;
@@ -234,26 +276,32 @@ impl Ntfs {
         if namespace == 2 || stream_len < 0x42 + nlen * 2 || nlen > 255 { return None; }
         let mut name = [0u8; 255];
         for i in 0..nlen { name[i] = read_u16(ent, 16 + 0x42 + i * 2).ok()? as u8; }
-        if ascii_casecmp(wanted, &name[..nlen]).is_eq() {
-            Some(Ok(read_u64(ent, 0).ok()? & 0x0000_ffff_ffff_ffff))
-        } else { None }
+        Some((read_u64(ent, 0).ok()? & 0x0000_ffff_ffff_ffff, name, nlen))
     }
 
-    fn scan_index_entries(&self, data: &[u8], first: usize, wanted: &[u8]) -> Option<Result<u64, ChilyError>> {
+    // Scan one index node completely. Boot loading resolves dozens of files
+    // from the same system32\drivers directory; caching every encountered
+    // name avoids rescanning the NTFS index for each boot driver.
+    fn scan_index_entries(&self, data: &[u8], first: usize, wanted: &[u8], dir: u64) -> Option<Result<u64, ChilyError>> {
         let mut off = first;
+        let mut found = None;
         while off + 16 <= data.len() {
             let ent = &data[off..];
             let elen = read_u16(ent, 8).ok()? as usize;
             let flags = read_u32(ent, 12).ok()?;
             if elen < 16 { return Some(Err(ChilyError::InvalidData)); }
-            if let Some(r) = self.entry_file(ent, wanted) { return Some(r); }
+            if let Some((inode, name, nlen)) = self.entry_parts(ent) {
+                dir_cache_insert(dir, inode, &name, nlen);
+                if found.is_none() && ascii_casecmp(wanted, &name[..nlen]).is_eq() { found = Some(Ok(inode)); }
+            }
             if flags & INDEX_ENTRY_LAST != 0 { break; }
             off += elen;
         }
-        None
+        found
     }
 
     fn lookup_in_dir<R: BlockRead>(&self, reader: &mut R, dir: u64, name: &[u8], scratch: &mut NtfsScratch) -> Result<u64, ChilyError> {
+        if let Some(inode) = dir_cache_lookup(dir, name) { return Ok(inode) }
         let rn = self.file_record_size as usize;
         self.read_inode(reader, dir, &mut scratch.inode[..rn])?;
         // Split the borrow: attributes are parsed before mutating index scratch below.
@@ -283,7 +331,7 @@ impl Ntfs {
         }
         if root_len >= 24 {
             let first = read_u32(&scratch.index_root, 16)? as usize;
-            if let Some(r) = self.scan_index_entries(&scratch.index_root[..root_len], 16 + first, name) { return r; }
+            if let Some(r) = self.scan_index_entries(&scratch.index_root[..root_len], 16 + first, name, dir) { return r; }
         }
         // Scan every INDX record in the allocation. This is slightly less
         // efficient than B-tree descent but simpler and robust for boot-time
@@ -296,7 +344,7 @@ impl Ntfs {
             if read_u32(&scratch.index_record, 0)? == INDX {
                 fixups(&mut scratch.index_record[..recsz], self.bytes_per_sector as usize)?;
                 let first = read_u32(&scratch.index_record, 24)? as usize;
-                if let Some(r) = self.scan_index_entries(&scratch.index_record[..recsz], 24 + first, name) { return r; }
+                if let Some(r) = self.scan_index_entries(&scratch.index_record[..recsz], 24 + first, name, dir) { return r; }
             }
             pos += recsz as u64;
         }
