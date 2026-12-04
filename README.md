@@ -61,7 +61,7 @@ cp target/x86_64-unknown-uefi/release/chily-boot.efi vm/esp/EFI/BOOT/BOOTX64.EFI
 
 `bench/boot_wall_benchmark.py` contains the exact QEMU topology used for the
 published measurements. Verbose serial logging is compile-time disabled in the
-optimized boot path; milestone and error markers remain.
+optimized boot path; milestone markers remain.
 
 ## Layout
 
